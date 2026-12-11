@@ -128,6 +128,12 @@ except ValueError as e:
     st.stop()
 
 st.subheader("Resultado")
+if av.get("col_desc_larga"):
+    st.info("📝 Descripción larga: se usa la columna «" + str(av["col_desc_larga"]) + "» del ERP" +
+            (f" → columna {av['col_desc_plantilla']} de la plantilla de Faire." if es_faire else
+             " → columna C de Ankorstore."))
+else:
+    st.warning("📝 El Excel no trae la columna «Descripción larga»: se usa la descripción de siempre.")
 m = st.columns(5)
 m[0].metric("Productos", av["total"])
 m[1].metric("Sin foto", len(av["sin_imagen"]))
@@ -139,6 +145,7 @@ etiquetas = {
     "sin_imagen": "📷 Sin foto", "sin_gtin": "🏷️ Sin EAN", "sin_peso": "⚖️ Sin peso (añade el prefijo en ⚙️)",
     "sin_pais": "🌍 Sin país (añade el proveedor en ⚙️)", "sin_precio": "💶 Sin precio", "sin_medidas": "📐 Sin medidas",
     "duplicadas": "♻️ Referencias repetidas (Ankorstore va sin variantes; se ha dejado la primera)",
+    "sin_desc_larga": "📝 Sin descripción larga (va la descripción corta / el relleno de antes)",
 }
 hay_avisos = False
 for clave, texto in etiquetas.items():

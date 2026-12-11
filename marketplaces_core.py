@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import io
 import re
+import unicodedata
 
 import pandas as pd
 from openpyxl import load_workbook
@@ -136,6 +137,32 @@ def quitar_duplicados(df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
     return df[~(refs.duplicated() & refs.ne("") & refs.ne("nan"))].reset_index(drop=True), dup
 
 
+def _norm(t) -> str:
+    t = unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode()
+    return re.sub(r"\s+", " ", t).strip().lower()
+
+
+def col_desc_larga(df: pd.DataFrame):
+    """Nombre de la columna «Descripción larga» del ERP (sin importar acentos/mayúsculas), o None."""
+    return next((c for c in df.columns if "descripcion larga" in _norm(c)), None)
+
+
+def desc_larga(r, col):
+    if col is None or _vacio(r.get(col)):
+        return None
+    return re.sub(r"\s*[\r\n]+\s*", " ", str(r.get(col))).strip()
+
+
+def columna_descripcion_faire(ws) -> str:
+    """Busca en las cabeceras de la plantilla de Faire la columna de la descripción (si no, la E de siempre)."""
+    for fila in ws.iter_rows(min_row=1, max_row=FAIRE_START_ROW - 1):
+        for c in fila:
+            n = _norm(c.value)
+            if n.startswith("descripcion") or n.startswith("description") or "descripcion del producto" in n:
+                return c.column_letter
+    return "E"
+
+
 def comprobar_columnas(df: pd.DataFrame) -> list[str]:
     necesarias = ["Ref.", "Descripción", "Precio venta"]
     return [c for c in necesarias if c not in df.columns]
@@ -165,7 +192,10 @@ def generar_faire(
         raise ValueError(f"La plantilla no tiene la hoja '{FAIRE_SHEET}'. ¿Es la plantilla de Faire en español?")
     ws = wb[FAIRE_SHEET]
 
-    avisos = {"sin_imagen": [], "sin_peso": [], "sin_gtin": [], "sin_pais": [], "sin_precio": [], "sin_medidas": []}
+    col_larga = col_desc_larga(erp)
+    col_desc = columna_descripcion_faire(ws)
+    avisos = {"sin_imagen": [], "sin_peso": [], "sin_gtin": [], "sin_pais": [], "sin_precio": [], "sin_medidas": [],
+              "sin_desc_larga": [], "col_desc_larga": col_larga, "col_desc_plantilla": col_desc}
     filas = []
 
     fila = FAIRE_START_ROW - 1
@@ -209,10 +239,14 @@ def generar_faire(
             avisos["sin_pais"].append(f"{sku} (prov. {cod})")
 
         nombre_unico = limitar(f"{sku} - {nombre}" if (nombre and sku) else (nombre or sku))
+        larga = desc_larga(r, col_larga)
+        if larga is None:
+            avisos["sin_desc_larga"].append(sku)
 
         ws[f"A{fila}"] = nombre_unico
         ws[f"B{fila}"] = "Publicado"
         ws[f"E{fila}"] = nombre
+        ws[f"{col_desc}{fila}"] = larga or nombre      # descripción larga del ERP; si no hay, la corta
         ws[f"F{fila}"] = "Por artículo"
         ws[f"H{fila}"] = 1
         if peso is not None:
@@ -236,6 +270,7 @@ def generar_faire(
             "Ref.": sku, "Nombre Faire": nombre_unico, "Mayorista €": wh, "PVP €": rt,
             "Peso kg": peso, "Medidas": f"{largo:g}×{ancho:g}×{alto:g}" if largo is not None else None,
             "EAN": gtin, "País": pais, "Nº fotos": len(imgs.split(" ")) if imgs else 0,
+            "Descripción": (larga[:80] + "…") if larga and len(larga) > 80 else (larga or "— corta del ERP"),
         })
 
     out = io.BytesIO()
@@ -285,8 +320,9 @@ def generar_ankorstore(
             ws[f"{c}{f}"].value = None
 
     erp, duplicadas = quitar_duplicados(erp)
+    col_larga = col_desc_larga(erp)
     avisos = {"sin_imagen": [], "sin_peso": [], "sin_gtin": [], "sin_pais": [], "sin_precio": [],
-              "sin_medidas": [], "duplicadas": duplicadas}
+              "sin_medidas": [], "duplicadas": duplicadas, "sin_desc_larga": [], "col_desc_larga": col_larga}
     filas = []
     factor_iva = 1 + iva / 100
     fila = ANKOR_START_ROW - 1
@@ -338,7 +374,12 @@ def generar_ankorstore(
 
         ws[f"A{fila}"] = sku
         ws[f"B{fila}"] = nombre
-        ws[f"C{fila}"] = descripcion_min(nombre, sku)
+        larga = desc_larga(r, col_larga)
+        if larga and len(larga) >= DESC_MIN:
+            ws[f"C{fila}"] = larga
+        else:
+            avisos["sin_desc_larga"].append(sku)
+            ws[f"C{fila}"] = descripcion_min(nombre, sku)     # relleno de antes (Ankorstore pide ≥ 30 caracteres)
         ws[f"D{fila}"] = medidas_txt
         ws[f"E{fila}"] = color
         for idx, c in enumerate(["H", "I", "J", "K", "L"]):
@@ -366,6 +407,7 @@ def generar_ankorstore(
             "Ref.": sku, "Nombre": nombre, "Mayorista €": wh, "PVP € (IVA incl.)": pvp,
             "Peso kg": peso, "Medidas": f"{largo:g}×{ancho:g}×{alto:g}" if largo is not None else None,
             "EAN": gtin, "País": iso, "Nº fotos": len(imgs),
+            "Descripción": (larga[:80] + "…") if larga and len(larga) > 80 else (larga or "— relleno B2B"),
         })
 
     out = io.BytesIO()
